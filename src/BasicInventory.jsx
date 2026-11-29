@@ -146,10 +146,12 @@ export default function BasicInventory() {
   const [orderItems, setOrderItems] = useState([])
   const [loadingInventory, setLoadingInventory] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [pastOrders, setPastOrders] = useState([])
+  const [ordersLog, setOrdersLog] = useState([])
   const [loadingHistory, setLoadingHistory] = useState(true)
   const [historyError, setHistoryError] = useState('')
   const [savingOrder, setSavingOrder] = useState(false)
+  const [archivingOrderId, setArchivingOrderId] = useState(null)
+  const [addedBy, setAddedBy] = useState('')
   const [view, setView] = useState('order')
   const [filter, setFilter] = useState('All')
   const [subFilter, setSubFilter] = useState('All Food')
@@ -188,26 +190,26 @@ export default function BasicInventory() {
     setLoadingInventory(false)
   }
 
-  const fetchPastOrders = async () => {
+  const fetchOrdersLog = async () => {
     setLoadingHistory(true)
     setHistoryError('')
 
     const { data: orderRows, error: ordersError } = await supabase
       .from('order_lists')
-      .select('id, created_at, label, notes')
+      .select('id, created_at, archived_at, label, notes, status')
       .order('created_at', { ascending: false })
-      .limit(20)
+      .limit(25)
 
     if (ordersError) {
       console.error('Supabase order_lists error:', ordersError)
-      setHistoryError(ordersError.message || 'Could not load past orders from Supabase.')
+      setHistoryError(ordersError.message || 'Could not load orders from Supabase.')
       setLoadingHistory(false)
       return
     }
 
     const orders = orderRows || []
     if (orders.length === 0) {
-      setPastOrders([])
+      setOrdersLog([])
       setLoadingHistory(false)
       return
     }
@@ -215,7 +217,7 @@ export default function BasicInventory() {
     const orderIds = orders.map((row) => row.id)
     const { data: lineRows, error: linesError } = await supabase
       .from('order_list_items')
-      .select('id, order_list_id, inventory_id, item_name, case_qty, piece_qty, status')
+      .select('id, order_list_id, inventory_id, item_name, case_qty, piece_qty, status, added_by')
       .in('order_list_id', orderIds)
       .order('id', { ascending: true })
 
@@ -231,32 +233,52 @@ export default function BasicInventory() {
       const existing = itemsByOrderId.get(line.order_list_id) || []
       existing.push({
         id: line.id,
+        inventoryId: line.inventory_id,
         itemName: line.item_name,
         caseCount: Number(line.case_qty || 0),
         pieceCount: Number(line.piece_qty || 0),
         status: ORDER_ITEM_STATUSES.includes(line.status) ? line.status : 'need',
+        addedBy: line.added_by || '',
       })
       itemsByOrderId.set(line.order_list_id, existing)
     }
 
     const formattedOrders = orders.map((row) => ({
       id: row.id,
-      label: row.label || 'Untitled Order',
+      label: row.label || 'Active Depot Order',
       timestamp: row.created_at,
+      archivedAt: row.archived_at,
+      status: row.status === 'archived' ? 'archived' : 'open',
       items: itemsByOrderId.get(row.id) || [],
     }))
 
-    setPastOrders(formattedOrders)
+    setOrdersLog(formattedOrders)
+
+    const openOrder = formattedOrders.find((o) => o.status === 'open')
+    if (openOrder) {
+      setExpandedOrder((prev) => prev ?? openOrder.id)
+    }
+
     setLoadingHistory(false)
   }
 
   const syncAll = async () => {
-    await Promise.all([fetchInventory(), fetchPastOrders()])
+    await Promise.all([fetchInventory(), fetchOrdersLog()])
   }
 
   useEffect(() => {
     syncAll()
   }, [])
+
+  const openOrder = useMemo(
+    () => ordersLog.find((order) => order.status === 'open') || null,
+    [ordersLog]
+  )
+
+  const archivedOrders = useMemo(
+    () => ordersLog.filter((order) => order.status === 'archived'),
+    [ordersLog]
+  )
 
   const foodSubFilters = useMemo(() => {
     const presentByLower = new Map()
@@ -365,7 +387,7 @@ export default function BasicInventory() {
   const handleCycleLineItemStatus = async (orderId, lineItem) => {
     const nextStatus = getNextItemStatus(lineItem.status)
 
-    setPastOrders((prev) =>
+    setOrdersLog((prev) =>
       prev.map((order) => {
         if (order.id !== orderId) return order
         return {
@@ -384,7 +406,7 @@ export default function BasicInventory() {
 
     if (error) {
       console.error('Failed to update order line item status:', error)
-      setPastOrders((prev) =>
+      setOrdersLog((prev) =>
         prev.map((order) => {
           if (order.id !== orderId) return order
           return {
@@ -398,60 +420,131 @@ export default function BasicInventory() {
     }
   }
 
-  const handleSaveOrder = async () => {
-    const itemsToSave = orderItems.filter(
+  const handleSaveToLivingOrder = async () => {
+    const itemsToAdd = orderItems.filter(
       (item) => (item.caseCount || 0) > 0 || (item.pieceCount || 0) > 0
     )
 
-    if (itemsToSave.length === 0) {
-      alert('No items entered yet! Add Case or Piece quantities before saving the order.')
+    if (itemsToAdd.length === 0) {
+      alert('No items entered yet! Add Case or Piece quantities before pushing to the active order.')
       return
     }
-
-    const promptValue = window.prompt('Name this order list', 'Morning Depot Order')
-    if (promptValue === null) return
-    const label = promptValue.trim() || 'Untitled Order'
 
     setSavingOrder(true)
+    const signer = addedBy.trim() || null
 
-    const { data: createdOrder, error: orderError } = await supabase
-      .from('order_lists')
-      .insert({ label })
-      .select('id')
-      .single()
+    let targetOrderId = openOrder?.id
+    let existingLines = openOrder?.items || []
 
-    if (orderError || !createdOrder) {
-      console.error('Failed to save order header:', orderError)
-      alert(`Could not save order to Supabase: ${orderError?.message || 'Unknown error'}`)
-      setSavingOrder(false)
-      return
+    if (!targetOrderId) {
+      const { data: createdOrder, error: orderError } = await supabase
+        .from('order_lists')
+        .insert({ label: 'Active Depot Order', status: 'open' })
+        .select('id')
+        .single()
+
+      if (orderError || !createdOrder) {
+        console.error('Failed to create living order:', orderError)
+        alert(`Could not start living order: ${orderError?.message || 'Unknown error'}`)
+        setSavingOrder(false)
+        return
+      }
+      targetOrderId = createdOrder.id
+      existingLines = []
     }
 
-    const linePayload = itemsToSave.map((item) => ({
-      order_list_id: createdOrder.id,
-      inventory_id: typeof item.id === 'number' ? item.id : null,
-      item_name: item.itemName,
-      case_qty: Number(item.caseCount || 0),
-      piece_qty: Number(item.pieceCount || 0),
-      status: 'need',
-    }))
+    for (const item of itemsToAdd) {
+      const invId = typeof item.id === 'number' ? item.id : null
+      const addCase = Number(item.caseCount || 0)
+      const addPiece = Number(item.pieceCount || 0)
 
-    const { error: itemsError } = await supabase
-      .from('order_list_items')
-      .insert(linePayload)
+      const matchedLine = existingLines.find((row) =>
+        invId !== null
+          ? row.inventoryId === invId
+          : row.itemName.trim().toLowerCase() === item.itemName.trim().toLowerCase()
+      )
 
-    if (itemsError) {
-      console.error('Failed to save order line items:', itemsError)
-      alert(`Order started, but line items failed to save: ${itemsError.message}`)
-      setSavingOrder(false)
-      return
+      if (matchedLine) {
+        const nextCase = Number(matchedLine.caseCount || 0) + addCase
+        const nextPiece = Number(matchedLine.pieceCount || 0) + addPiece
+
+        const { error: updateLineError } = await supabase
+          .from('order_list_items')
+          .update({
+            case_qty: nextCase,
+            piece_qty: nextPiece,
+            status: 'need',
+            added_by: signer || matchedLine.addedBy || null,
+          })
+          .eq('id', matchedLine.id)
+
+        if (updateLineError) {
+          console.error('Failed to merge line item:', updateLineError)
+          alert(`Could not update ${item.itemName}: ${updateLineError.message}`)
+          setSavingOrder(false)
+          return
+        }
+      } else {
+        const { error: insertLineError } = await supabase
+          .from('order_list_items')
+          .insert({
+            order_list_id: targetOrderId,
+            inventory_id: invId,
+            item_name: item.itemName,
+            case_qty: addCase,
+            piece_qty: addPiece,
+            status: 'need',
+            added_by: signer,
+          })
+
+        if (insertLineError) {
+          console.error('Failed to insert line item:', insertLineError)
+          alert(`Could not add ${item.itemName}: ${insertLineError.message}`)
+          setSavingOrder(false)
+          return
+        }
+      }
     }
 
     setOrderItems((prev) => prev.map((item) => ({ ...item, caseCount: 0, pieceCount: 0 })))
     setSavingOrder(false)
-    await fetchPastOrders()
-    setExpandedOrder(createdOrder.id)
+    await fetchOrdersLog()
+    setExpandedOrder(targetOrderId)
     setView('history')
+  }
+
+  const handleArchiveOrder = async (order) => {
+    const allResolved =
+      order.items.length > 0 &&
+      order.items.every((item) => item.status === 'done' || item.status === 'skipped')
+
+    if (!allResolved) {
+      alert('Mark every item as Grabbed or Skipped before archiving this order.')
+      return
+    }
+
+    setArchivingOrderId(order.id)
+    const archivedAt = new Date().toISOString()
+
+    const { error } = await supabase
+      .from('order_lists')
+      .update({ status: 'archived', archived_at: archivedAt })
+      .eq('id', order.id)
+
+    setArchivingOrderId(null)
+
+    if (error) {
+      console.error('Failed to archive order:', error)
+      alert(`Could not archive order: ${error.message}`)
+      return
+    }
+
+    setOrdersLog((prev) =>
+      prev.map((row) =>
+        row.id === order.id ? { ...row, status: 'archived', archivedAt } : row
+      )
+    )
+    setExpandedOrder(null)
   }
 
   const toggleOrder = (orderId) => {
@@ -460,7 +553,7 @@ export default function BasicInventory() {
 
   const tabs = [
     { id: 'order', label: 'Order List' },
-    { id: 'history', label: 'Past Orders' },
+    { id: 'history', label: openOrder ? 'Active & Past Orders' : 'Past Orders' },
   ]
 
   return (
@@ -510,13 +603,13 @@ export default function BasicInventory() {
           <section className="space-y-4">
             {/* QUICK ADD FORM */}
             <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
-              <div className="mb-3 flex items-center justify-between">
+              <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">Quick Setup</p>
                   <h2 className="text-base font-bold text-zinc-900">Add One-Off Order Item</h2>
                 </div>
                 <span className="rounded-full bg-stone-100 border border-stone-300 px-3 py-1 text-xs font-bold text-zinc-700">
-                  {orderItems.length} items
+                  {openOrder ? `Open Cart: ${openOrder.items.length} items` : 'New Cart on Push'}
                 </span>
               </div>
 
@@ -780,86 +873,190 @@ export default function BasicInventory() {
                 </div>
               )}
 
-              {/* SAVE ORDER CTA */}
-              <div className="pt-2">
+              {/* OPTIONAL INITIALS + PUSH TO LIVING ORDER CTA */}
+              <div className="pt-2 space-y-2.5">
+                <input
+                  type="text"
+                  value={addedBy}
+                  onChange={(e) => setAddedBy(e.target.value)}
+                  placeholder="Initials / Name (optional, e.g. SE)"
+                  className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm outline-none focus:border-red-700 focus:bg-white"
+                />
                 <button
                   type="button"
                   disabled={savingOrder}
-                  onClick={handleSaveOrder}
+                  onClick={handleSaveToLivingOrder}
                   className="w-full rounded-2xl bg-red-700 py-3.5 text-sm font-bold text-stone-100 shadow-md transition hover:bg-red-800 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
                 >
-                  {savingOrder ? 'Saving Order to Supabase...' : 'Save Order to Supabase'}
+                  {savingOrder
+                    ? 'Updating Active Order...'
+                    : openOrder
+                      ? 'Add Quantities to Active Order'
+                      : 'Start Active Depot Order'}
                 </button>
               </div>
             </div>
           </section>
         ) : (
-          /* PAST ORDERS VIEW WITH 3-STATE TAP CYCLE */
-          <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">Shared Database Log</p>
-                <h2 className="text-base font-bold text-zinc-900">Past Orders</h2>
+          /* ACTIVE LIVING ORDER + ARCHIVED ORDERS VIEW */
+          <section className="space-y-4">
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">Shared Running Order</p>
+                  <h2 className="text-base font-bold text-zinc-900">Active Order & Past Orders</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchOrdersLog}
+                  className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-zinc-700 transition hover:bg-stone-100 cursor-pointer"
+                >
+                  Refresh Orders
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={fetchPastOrders}
-                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-zinc-700 transition hover:bg-stone-100 cursor-pointer"
-              >
-                Refresh Orders
-              </button>
-            </div>
 
-            {historyError && (
-              <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900 space-y-1">
-                <p className="font-bold">Could not load past orders</p>
-                <p className="text-xs">{historyError}</p>
-              </div>
-            )}
+              {historyError && (
+                <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900 space-y-1">
+                  <p className="font-bold">Could not load orders</p>
+                  <p className="text-xs">{historyError}</p>
+                </div>
+              )}
 
-            {loadingHistory ? (
-              <div className="rounded-2xl border border-stone-200 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-600">
-                Loading past orders from Supabase...
-              </div>
-            ) : pastOrders.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-500">
-                No saved orders in Supabase yet. Enter quantities on the Order List and save to see them here.
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {pastOrders.map((order) => {
-                  const isExpanded = expandedOrder === order.id
-                  const needCount = order.items.filter((i) => i.status === 'need').length
-                  const doneCount = order.items.filter((i) => i.status === 'done').length
-                  const skippedCount = order.items.filter((i) => i.status === 'skipped').length
+              {loadingHistory ? (
+                <div className="rounded-2xl border border-stone-200 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-600">
+                  Loading orders from Supabase...
+                </div>
+              ) : !openOrder && archivedOrders.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-500">
+                  No orders yet. Add quantities on the Order List tab to start your active order.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {openOrder && (() => {
+                    const isExpanded = expandedOrder === openOrder.id
+                    const needCount = openOrder.items.filter((i) => i.status === 'need').length
+                    const doneCount = openOrder.items.filter((i) => i.status === 'done').length
+                    const skippedCount = openOrder.items.filter((i) => i.status === 'skipped').length
+                    const allResolved =
+                      openOrder.items.length > 0 &&
+                      openOrder.items.every((i) => i.status === 'done' || i.status === 'skipped')
 
-                  return (
-                    <div
-                      key={order.id}
-                      className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-red-700 space-y-2.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleOrder(order.id)}
-                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                    return (
+                      <div className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-amber-400 space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleOrder(openOrder.id)}
+                          className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="rounded bg-amber-400/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                                Open · Living Order
+                              </span>
+                              <h3 className="text-base font-bold text-stone-100">{openOrder.label}</h3>
+                            </div>
+                            <p className="mt-1 text-xs text-stone-400">
+                              Started {formatTimestamp(openOrder.timestamp)} · {needCount} need · {doneCount} grabbed · {skippedCount} skipped
+                            </p>
+                          </div>
+                          <span className="text-xs font-bold text-amber-400 shrink-0">
+                            {isExpanded ? 'Hide ▲' : 'Shop / Details ▼'}
+                          </span>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="pt-2.5 border-t border-zinc-800 space-y-2.5">
+                            <p className="text-[11px] text-stone-400">
+                              Tap any item to cycle: Need → Grabbed → Skipped
+                            </p>
+                            <ul className="space-y-1.5 text-xs">
+                              {openOrder.items.map((item) => {
+                                const badge = getStatusBadge(item.status)
+                                const qtyLabel = [
+                                  item.caseCount > 0 ? `${item.caseCount} Case` : null,
+                                  item.pieceCount > 0 ? `${item.pieceCount} Piece` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')
+
+                                return (
+                                  <li key={item.id}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCycleLineItemStatus(openOrder.id, item)}
+                                      className={`w-full flex items-center justify-between gap-2 rounded-xl bg-zinc-800/80 px-3 py-2 text-left border-l-4 transition hover:bg-zinc-800 cursor-pointer ${badge.rowClass}`}
+                                    >
+                                      <div className="min-w-0">
+                                        <span className={`font-semibold ${badge.textClass}`}>{item.itemName}</span>
+                                        {item.addedBy && (
+                                          <span className="ml-2 text-[10px] text-stone-400">({item.addedBy})</span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span className="font-bold text-stone-200">{qtyLabel}</span>
+                                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.pillClass}`}>
+                                          {badge.label}
+                                        </span>
+                                      </div>
+                                    </button>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+
+                            {allResolved && (
+                              <div className="pt-2">
+                                <button
+                                  type="button"
+                                  disabled={archivingOrderId === openOrder.id}
+                                  onClick={() => handleArchiveOrder(openOrder)}
+                                  className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow transition hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {archivingOrderId === openOrder.id
+                                    ? 'Archiving Order...'
+                                    : 'Archive Completed Order'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
+
+                  {archivedOrders.map((order) => {
+                    const isExpanded = expandedOrder === order.id
+                    const doneCount = order.items.filter((i) => i.status === 'done').length
+                    const skippedCount = order.items.filter((i) => i.status === 'skipped').length
+
+                    return (
+                      <div
+                        key={order.id}
+                        className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-zinc-600 space-y-2"
                       >
-                        <div>
-                          <h3 className="text-base font-bold text-stone-100">{order.label}</h3>
-                          <p className="text-xs text-stone-400">
-                            {formatTimestamp(order.timestamp)} · {needCount} need · {doneCount} grabbed · {skippedCount} skipped
-                          </p>
-                        </div>
-                        <span className="text-xs font-bold text-amber-400 shrink-0">
-                          {isExpanded ? 'Hide ▲' : 'Shop / Details ▼'}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleOrder(order.id)}
+                          className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] font-bold uppercase text-stone-300">
+                                Archived
+                              </span>
+                              <h3 className="text-base font-bold text-stone-100">{order.label}</h3>
+                            </div>
+                            <p className="mt-1 text-xs text-stone-400">
+                              {formatTimestamp(order.archivedAt || order.timestamp)} · {doneCount} grabbed · {skippedCount} skipped
+                            </p>
+                          </div>
+                          <span className="text-xs font-bold text-stone-400 shrink-0">
+                            {isExpanded ? 'Hide ▲' : 'Audit ▼'}
+                          </span>
+                        </button>
 
-                      {isExpanded && (
-                        <div className="pt-2.5 border-t border-zinc-800 space-y-1.5">
-                          <p className="text-[11px] text-stone-400">
-                            Tap any item to cycle: Need → Grabbed → Skipped
-                          </p>
-                          <ul className="space-y-1.5 text-xs">
+                        {isExpanded && (
+                          <ul className="pt-2 border-t border-zinc-800 space-y-1.5 text-xs">
                             {order.items.map((item) => {
                               const badge = getStatusBadge(item.status)
                               const qtyLabel = [
@@ -870,31 +1067,28 @@ export default function BasicInventory() {
                                 .join(' · ')
 
                               return (
-                                <li key={item.id}>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCycleLineItemStatus(order.id, item)}
-                                    className={`w-full flex items-center justify-between gap-2 rounded-xl bg-zinc-800/80 px-3 py-2 text-left border-l-4 transition hover:bg-zinc-800 cursor-pointer ${badge.rowClass}`}
-                                  >
-                                    <span className={`font-semibold ${badge.textClass}`}>{item.itemName}</span>
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <span className="font-bold text-stone-200">{qtyLabel}</span>
-                                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.pillClass}`}>
-                                        {badge.label}
-                                      </span>
-                                    </div>
-                                  </button>
+                                <li
+                                  key={item.id}
+                                  className="flex items-center justify-between gap-2 rounded-lg bg-zinc-800/50 px-3 py-1.5"
+                                >
+                                  <span className={`font-medium ${badge.textClass}`}>{item.itemName}</span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="font-bold text-stone-200">{qtyLabel}</span>
+                                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.pillClass}`}>
+                                      {badge.label}
+                                    </span>
+                                  </div>
                                 </li>
                               )
                             })}
                           </ul>
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </section>
         )}
       </div>

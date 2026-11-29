@@ -75,6 +75,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
   const [activeSheet, setActiveSheet] = useState(null)
   const [queueItems, setQueueItems] = useState([])
   const [updatingId, setUpdatingId] = useState(null)
+  const [archivingSheet, setArchivingSheet] = useState(false)
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -107,6 +108,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
     const { data: sheets, error: sheetError } = await supabase
       .from('prep_sheets')
       .select('id, created_at, label, status, notes')
+      .eq('status', 'active')
       .order('created_at', { ascending: false })
       .limit(1)
 
@@ -255,6 +257,36 @@ export default function PrepList({ mode = 'today', onPublished }) {
     }
 
     setUpdatingId(null)
+  }
+
+  const allResolved =
+    queueItems.length > 0 &&
+    queueItems.every((item) => item.status === 'done' || item.status === 'skipped')
+
+  const handleArchivePrepSheet = async () => {
+    if (!activeSheet || !allResolved) return
+
+    setArchivingSheet(true)
+    const archivedAt = new Date().toISOString()
+
+    const { error } = await supabase
+      .from('prep_sheets')
+      .update({
+        status: 'archived',
+        archived_at: archivedAt,
+      })
+      .eq('id', activeSheet.id)
+
+    setArchivingSheet(false)
+
+    if (error) {
+      console.error('Archive prep sheet error:', error)
+      alert(`Could not archive prep sheet: ${error.message}`)
+      return
+    }
+
+    setActiveSheet(null)
+    setQueueItems([])
   }
 
   const sourceList = mode === 'build' ? masterItems : queueItems
@@ -408,7 +440,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
             <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-500">
               {mode === 'build'
                 ? 'No active prep items found in this filter.'
-                : "No items on Today's Prep sheet yet. Open Build Prep Sheet to publish one."}
+                : "No active prep sheet right now. Open Build Prep Sheet to publish one."}
             </div>
           ) : (
             <div className="space-y-5">
@@ -561,6 +593,22 @@ export default function PrepList({ mode = 'today', onPublished }) {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {mode === 'today' && allResolved && activeSheet && (
+            <div className="pt-3 border-t border-stone-200 space-y-2">
+              <p className="text-xs font-semibold text-emerald-800">
+                Every item on {activeSheet.label} is marked Done or Skipped.
+              </p>
+              <button
+                type="button"
+                disabled={archivingSheet}
+                onClick={handleArchivePrepSheet}
+                className="w-full rounded-2xl bg-emerald-700 py-3.5 text-sm font-bold text-stone-100 shadow-md transition hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              >
+                {archivingSheet ? 'Archiving Prep Sheet...' : 'Archive Prep Sheet'}
+              </button>
             </div>
           )}
         </section>
