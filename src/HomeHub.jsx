@@ -74,6 +74,24 @@ export default function HomeHub({ onSelectView, reviewCount = 0 }) {
               </p>
             </button>
 
+            {/* ACTIVE: CSV Receipt Uploader */}
+            <button
+              type="button"
+              onClick={() => onSelectView('receipts')}
+              className="text-left rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-amber-500 transition hover:bg-zinc-800 active:scale-[0.99] cursor-pointer space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="rounded bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Parser
+                </span>
+                <span className="text-xs font-bold text-amber-400">Open →</span>
+              </div>
+              <h3 className="text-base font-bold text-stone-100">CSV Receipt Uploader</h3>
+              <p className="text-xs text-stone-400 leading-relaxed">
+                Drop a Restaurant Depot CSV to update prices and send new SKUs to Review.
+              </p>
+            </button>
+
             {/* ACTIVE: Build Prep Sheet */}
             <button
               type="button"

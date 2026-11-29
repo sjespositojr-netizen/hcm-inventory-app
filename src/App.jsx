@@ -3,6 +3,7 @@ import HomeHub from './HomeHub'
 import BasicInventory from './BasicInventory'
 import ReviewQueue from './ReviewQueue'
 import PrepList from './PrepList'
+import ReceiptUploader from './ReceiptUploader'
 import { supabase } from './supabaseClient'
 
 export default function App() {
@@ -33,9 +34,11 @@ export default function App() {
   const viewTitle =
     activeView === 'review'
       ? 'SKU Review Queue'
-      : isPrepView
-        ? 'Prep Station'
-        : 'Order List'
+      : activeView === 'receipts'
+        ? 'CSV Receipt Uploader'
+        : isPrepView
+          ? 'Prep Station'
+          : 'Order List'
 
   return (
     <div className="w-full min-h-screen bg-stone-100 text-stone-800">
@@ -59,6 +62,8 @@ export default function App() {
 
       {activeView === 'review' ? (
         <ReviewQueue onQueueChange={setReviewCount} />
+      ) : activeView === 'receipts' ? (
+        <ReceiptUploader onComplete={refreshReviewCount} />
       ) : isPrepView ? (
         <PrepList initialTab={activeView === 'prep-build' ? 'build' : 'today'} />
       ) : (
