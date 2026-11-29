@@ -3,24 +3,63 @@ import { supabase } from './supabaseClient'
 
 const categoryOptions = ['Priority', 'Food', 'Beverage', 'Paper/Disposable', 'Cleaning', 'All']
 
-const FOOD_CATEGORIES = new Set([
+const PREFERRED_FOOD_SUBFILTERS = ['All Food', 'Frozen', 'Produce', 'Dairy', 'Protein', 'Dry/Pantry']
+
+const ORDER_ITEM_STATUSES = ['need', 'done', 'skipped']
+
+const FOOD_SUBCATEGORIES = new Set([
   'food',
+  'frozen',
+  'produce',
+  'dairy',
   'protein',
   'proteins',
-  'produce',
-  'bread',
-  'dairy',
   'dry/pantry',
   'dry pantry',
   'pantry',
-  'dry',
+  'bread',
+  'sauce',
+  'sauces',
+  'spice',
+  'spices',
 ])
+
+function getNextItemStatus(currentStatus) {
+  const idx = ORDER_ITEM_STATUSES.indexOf(currentStatus)
+  if (idx === -1) return 'done'
+  return ORDER_ITEM_STATUSES[(idx + 1) % ORDER_ITEM_STATUSES.length]
+}
+
+function getStatusBadge(status) {
+  if (status === 'done') {
+    return {
+      label: 'Grabbed',
+      pillClass: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40',
+      rowClass: 'opacity-65 border-l-emerald-500',
+      textClass: 'line-through text-stone-400',
+    }
+  }
+  if (status === 'skipped') {
+    return {
+      label: 'Skipped',
+      pillClass: 'bg-amber-500/20 text-amber-300 border border-amber-400/40',
+      rowClass: 'opacity-75 border-l-amber-400',
+      textClass: 'text-amber-200',
+    }
+  }
+  return {
+    label: 'Need',
+    pillClass: 'bg-zinc-800 text-stone-300 border border-zinc-700',
+    rowClass: 'border-l-red-700',
+    textClass: 'text-stone-100',
+  }
+}
 
 function normalizeGroup(rawCategory) {
   const cleaned = String(rawCategory || '').trim().toLowerCase()
   if (!cleaned) return 'Food'
-  if (FOOD_CATEGORIES.has(cleaned)) return 'Food'
-  if (cleaned === 'beverage' || cleaned === 'beverages') return 'Beverage'
+  if (FOOD_SUBCATEGORIES.has(cleaned)) return 'Food'
+  if (cleaned === 'beverage' || cleaned === 'beverages' || cleaned === 'bev') return 'Beverage'
   if (
     cleaned === 'paper/disposable' ||
     cleaned === 'non-food – paper/disposable' ||
@@ -113,6 +152,7 @@ export default function BasicInventory() {
   const [savingOrder, setSavingOrder] = useState(false)
   const [view, setView] = useState('order')
   const [filter, setFilter] = useState('All')
+  const [subFilter, setSubFilter] = useState('All Food')
   const [formState, setFormState] = useState({
     itemName: '',
     itemCode: '',
@@ -175,7 +215,7 @@ export default function BasicInventory() {
     const orderIds = orders.map((row) => row.id)
     const { data: lineRows, error: linesError } = await supabase
       .from('order_list_items')
-      .select('id, order_list_id, inventory_id, item_name, case_qty, piece_qty')
+      .select('id, order_list_id, inventory_id, item_name, case_qty, piece_qty, status')
       .in('order_list_id', orderIds)
       .order('id', { ascending: true })
 
@@ -194,6 +234,7 @@ export default function BasicInventory() {
         itemName: line.item_name,
         caseCount: Number(line.case_qty || 0),
         pieceCount: Number(line.piece_qty || 0),
+        status: ORDER_ITEM_STATUSES.includes(line.status) ? line.status : 'need',
       })
       itemsByOrderId.set(line.order_list_id, existing)
     }
@@ -217,12 +258,57 @@ export default function BasicInventory() {
     syncAll()
   }, [])
 
+  const foodSubFilters = useMemo(() => {
+    const presentByLower = new Map()
+    orderItems.forEach((item) => {
+      if (item.groupCategory === 'Food' && item.rawCategory) {
+        const trimmed = item.rawCategory.trim()
+        const lower = trimmed.toLowerCase()
+        if (lower && lower !== 'food' && !presentByLower.has(lower)) {
+          presentByLower.set(lower, trimmed)
+        }
+      }
+    })
+
+    const ordered = ['All Food']
+    PREFERRED_FOOD_SUBFILTERS.forEach((label) => {
+      if (label === 'All Food') return
+      const match = presentByLower.get(label.toLowerCase())
+      if (match && !ordered.includes(match)) {
+        ordered.push(match)
+        presentByLower.delete(label.toLowerCase())
+      }
+    })
+
+    presentByLower.forEach((label) => {
+      if (!ordered.includes(label)) {
+        ordered.push(label)
+      }
+    })
+
+    return ordered
+  }, [orderItems])
+
   const visibleItems = useMemo(() => {
     const sortedItems = sortItems(orderItems)
     if (filter === 'All') return sortedItems
     if (filter === 'Priority') return sortedItems.filter((item) => item.isPriority === true)
+    if (filter === 'Food') {
+      const foodItems = sortedItems.filter((item) => item.groupCategory === 'Food')
+      if (subFilter === 'All Food') return foodItems
+      return foodItems.filter(
+        (item) => (item.rawCategory || '').trim().toLowerCase() === subFilter.toLowerCase()
+      )
+    }
     return sortedItems.filter((item) => item.groupCategory === filter)
-  }, [orderItems, filter])
+  }, [orderItems, filter, subFilter])
+
+  const handleSelectTopFilter = (option) => {
+    setFilter(option)
+    if (option !== 'Food') {
+      setSubFilter('All Food')
+    }
+  }
 
   const handleChange = (event) => {
     const { name, value, type, checked } = event.target
@@ -276,6 +362,42 @@ export default function BasicInventory() {
     )
   }
 
+  const handleCycleLineItemStatus = async (orderId, lineItem) => {
+    const nextStatus = getNextItemStatus(lineItem.status)
+
+    setPastOrders((prev) =>
+      prev.map((order) => {
+        if (order.id !== orderId) return order
+        return {
+          ...order,
+          items: order.items.map((row) =>
+            row.id === lineItem.id ? { ...row, status: nextStatus } : row
+          ),
+        }
+      })
+    )
+
+    const { error } = await supabase
+      .from('order_list_items')
+      .update({ status: nextStatus })
+      .eq('id', lineItem.id)
+
+    if (error) {
+      console.error('Failed to update order line item status:', error)
+      setPastOrders((prev) =>
+        prev.map((order) => {
+          if (order.id !== orderId) return order
+          return {
+            ...order,
+            items: order.items.map((row) =>
+              row.id === lineItem.id ? { ...row, status: lineItem.status } : row
+            ),
+          }
+        })
+      )
+    }
+  }
+
   const handleSaveOrder = async () => {
     const itemsToSave = orderItems.filter(
       (item) => (item.caseCount || 0) > 0 || (item.pieceCount || 0) > 0
@@ -311,6 +433,7 @@ export default function BasicInventory() {
       item_name: item.itemName,
       case_qty: Number(item.caseCount || 0),
       piece_qty: Number(item.pieceCount || 0),
+      status: 'need',
     }))
 
     const { error: itemsError } = await supabase
@@ -425,6 +548,9 @@ export default function BasicInventory() {
                     className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-3 text-sm font-medium outline-none focus:border-red-700"
                   >
                     <option value="Food">Food</option>
+                    <option value="Frozen">Frozen</option>
+                    <option value="Produce">Produce</option>
+                    <option value="Dairy">Dairy</option>
                     <option value="Beverage">Beverage</option>
                     <option value="Paper/Disposable">Paper/Disposable</option>
                     <option value="Cleaning">Cleaning</option>
@@ -475,7 +601,7 @@ export default function BasicInventory() {
                     <button
                       key={option}
                       type="button"
-                      onClick={() => setFilter(option)}
+                      onClick={() => handleSelectTopFilter(option)}
                       className={`rounded-full px-3 py-1.5 text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                         filter === option
                           ? 'bg-red-700 text-stone-100 shadow-sm'
@@ -487,6 +613,28 @@ export default function BasicInventory() {
                   ))}
                 </div>
               </div>
+
+              {filter === 'Food' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl bg-stone-50 border border-stone-200 px-2.5 py-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500 mr-1 shrink-0">
+                    Food Section:
+                  </span>
+                  {foodSubFilters.map((subOption) => (
+                    <button
+                      key={subOption}
+                      type="button"
+                      onClick={() => setSubFilter(subOption)}
+                      className={`rounded-full px-2.5 py-1 text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                        subFilter === subOption
+                          ? 'bg-zinc-900 text-amber-300 shadow-sm'
+                          : 'bg-white text-zinc-600 border border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {subOption}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {loadingInventory ? (
                 <div className="rounded-2xl border border-stone-200 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-600">
@@ -646,7 +794,7 @@ export default function BasicInventory() {
             </div>
           </section>
         ) : (
-          /* PAST ORDERS VIEW */
+          /* PAST ORDERS VIEW WITH 3-STATE TAP CYCLE */
           <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm space-y-3">
             <div className="flex items-center justify-between">
               <div>
@@ -681,43 +829,66 @@ export default function BasicInventory() {
               <div className="space-y-2.5">
                 {pastOrders.map((order) => {
                   const isExpanded = expandedOrder === order.id
+                  const needCount = order.items.filter((i) => i.status === 'need').length
+                  const doneCount = order.items.filter((i) => i.status === 'done').length
+                  const skippedCount = order.items.filter((i) => i.status === 'skipped').length
+
                   return (
                     <div
                       key={order.id}
-                      className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-red-700 space-y-2"
+                      className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-red-700 space-y-2.5"
                     >
                       <button
                         type="button"
                         onClick={() => toggleOrder(order.id)}
-                        className="w-full flex items-center justify-between text-left cursor-pointer"
+                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
                       >
                         <div>
                           <h3 className="text-base font-bold text-stone-100">{order.label}</h3>
                           <p className="text-xs text-stone-400">
-                            {formatTimestamp(order.timestamp)} · {order.items.length} item(s)
+                            {formatTimestamp(order.timestamp)} · {needCount} need · {doneCount} grabbed · {skippedCount} skipped
                           </p>
                         </div>
-                        <span className="text-xs font-bold text-amber-400">
-                          {isExpanded ? 'Hide ▲' : 'Details ▼'}
+                        <span className="text-xs font-bold text-amber-400 shrink-0">
+                          {isExpanded ? 'Hide ▲' : 'Shop / Details ▼'}
                         </span>
                       </button>
 
                       {isExpanded && (
-                        <ul className="pt-2 border-t border-zinc-800 space-y-1 text-xs text-stone-300">
-                          {order.items.map((item) => (
-                            <li key={item.id} className="flex justify-between">
-                              <span>{item.itemName}</span>
-                              <span className="font-bold text-stone-100">
-                                {[
-                                  item.caseCount > 0 ? `${item.caseCount} Case` : null,
-                                  item.pieceCount > 0 ? `${item.pieceCount} Piece` : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                        <div className="pt-2.5 border-t border-zinc-800 space-y-1.5">
+                          <p className="text-[11px] text-stone-400">
+                            Tap any item to cycle: Need → Grabbed → Skipped
+                          </p>
+                          <ul className="space-y-1.5 text-xs">
+                            {order.items.map((item) => {
+                              const badge = getStatusBadge(item.status)
+                              const qtyLabel = [
+                                item.caseCount > 0 ? `${item.caseCount} Case` : null,
+                                item.pieceCount > 0 ? `${item.pieceCount} Piece` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+
+                              return (
+                                <li key={item.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCycleLineItemStatus(order.id, item)}
+                                    className={`w-full flex items-center justify-between gap-2 rounded-xl bg-zinc-800/80 px-3 py-2 text-left border-l-4 transition hover:bg-zinc-800 cursor-pointer ${badge.rowClass}`}
+                                  >
+                                    <span className={`font-semibold ${badge.textClass}`}>{item.itemName}</span>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="font-bold text-stone-200">{qtyLabel}</span>
+                                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.pillClass}`}>
+                                        {badge.label}
+                                      </span>
+                                    </div>
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
                       )}
                     </div>
                   )

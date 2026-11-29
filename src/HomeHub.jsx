@@ -31,7 +31,7 @@ export default function HomeHub({ onSelectView, reviewCount = 0 }) {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {/* ACTIVE: Floor Inventory */}
+            {/* ACTIVE: Order List */}
             <button
               type="button"
               onClick={() => onSelectView('inventory')}
@@ -43,9 +43,9 @@ export default function HomeHub({ onSelectView, reviewCount = 0 }) {
                 </span>
                 <span className="text-xs font-bold text-red-400">Open →</span>
               </div>
-              <h3 className="text-base font-bold text-stone-100">Floor Inventory</h3>
+              <h3 className="text-base font-bold text-stone-100">Order List Builder</h3>
               <p className="text-xs text-stone-400 leading-relaxed">
-                Run shelf counts and review recent count snapshots.
+                Add items to the order list.
               </p>
             </button>
 
