@@ -28,14 +28,14 @@ export default function App() {
     return <HomeHub onSelectView={setActiveView} reviewCount={reviewCount} />
   }
 
+  const isPrepView = activeView === 'prep-build' || activeView === 'prep-today'
+
   const viewTitle =
     activeView === 'review'
       ? 'SKU Review Queue'
-      : activeView === 'prep-build'
-        ? 'Build Prep Sheet'
-        : activeView === 'prep-today'
-          ? "Today's Prep"
-          : 'Order List'
+      : isPrepView
+        ? 'Prep Station'
+        : 'Order List'
 
   return (
     <div className="w-full min-h-screen bg-stone-100 text-stone-800">
@@ -59,10 +59,8 @@ export default function App() {
 
       {activeView === 'review' ? (
         <ReviewQueue onQueueChange={setReviewCount} />
-      ) : activeView === 'prep-build' ? (
-        <PrepList mode="build" onPublished={() => setActiveView('prep-today')} />
-      ) : activeView === 'prep-today' ? (
-        <PrepList mode="today" />
+      ) : isPrepView ? (
+        <PrepList initialTab={activeView === 'prep-build' ? 'build' : 'today'} />
       ) : (
         <BasicInventory />
       )}

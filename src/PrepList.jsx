@@ -66,7 +66,8 @@ function getStatusBadge(status) {
   return { text: 'Need', className: 'border-zinc-700 bg-zinc-800 text-stone-200' }
 }
 
-export default function PrepList({ mode = 'today', onPublished }) {
+export default function PrepList({ initialTab = 'today' }) {
+  const [activeTab, setActiveTab] = useState(initialTab === 'build' ? 'build' : 'today')
   const [masterItems, setMasterItems] = useState([])
   const [selectedMap, setSelectedMap] = useState(() => new Map())
   const [sheetLabel, setSheetLabel] = useState('Morning Prep Sheet')
@@ -80,6 +81,10 @@ export default function PrepList({ mode = 'today', onPublished }) {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [filter, setFilter] = useState('All')
+
+  useEffect(() => {
+    setActiveTab(initialTab === 'build' ? 'build' : 'today')
+  }, [initialTab])
 
   const fetchMasterPrepItems = async () => {
     const { data, error } = await supabase
@@ -233,9 +238,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
     setSelectedMap(new Map())
     setPublishing(false)
     await fetchTodaySheet()
-    if (typeof onPublished === 'function') {
-      onPublished()
-    }
+    setActiveTab('today')
   }
 
   const handleCycleStatus = async (row) => {
@@ -289,7 +292,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
     setQueueItems([])
   }
 
-  const sourceList = mode === 'build' ? masterItems : queueItems
+  const sourceList = activeTab === 'build' ? masterItems : queueItems
 
   const filterOptions = useMemo(() => {
     const options = ['All', 'Priority', 'Food', 'Beverage']
@@ -327,21 +330,22 @@ export default function PrepList({ mode = 'today', onPublished }) {
 
   const doneCount = queueItems.filter((item) => item.status === 'done').length
   const skippedCount = queueItems.filter((item) => item.status === 'skipped').length
+  const needCount = queueItems.filter((item) => (item.status || 'need') === 'need').length
 
   return (
     <div className="w-full min-h-screen bg-stone-100 p-3 sm:p-6 text-stone-800">
       <div className="w-full max-w-3xl mx-auto space-y-4">
         {/* HEADER */}
-        <header className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-b-4 border-red-700">
+        <header className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-b-4 border-red-700 space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <img src="/icon-192.png" alt="Logo" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-600">
-                  {mode === 'build' ? 'Prep Planning' : 'Shared Line Queue'}
+                  {activeTab === 'build' ? 'Prep Planning' : 'Shared Line Queue'}
                 </p>
                 <h1 className="text-xl font-bold tracking-wide">
-                  {mode === 'build' ? 'Build Prep Sheet' : "Today's Prep"}
+                  {activeTab === 'build' ? 'Build Prep Sheet' : "Today's Prep"}
                 </h1>
               </div>
             </div>
@@ -354,10 +358,63 @@ export default function PrepList({ mode = 'today', onPublished }) {
               Sync Supabase
             </button>
           </div>
+
+          {/* UNIFIED TAB SWITCHER */}
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-zinc-950/80 p-1.5 border border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('today')}
+              className={[
+                'flex items-center justify-center gap-2 rounded-lg py-2.5 px-3 text-xs font-extrabold uppercase tracking-wider transition cursor-pointer',
+                activeTab === 'today'
+                  ? 'bg-amber-500 text-zinc-950 shadow'
+                  : 'text-stone-400 hover:text-stone-200 hover:bg-zinc-900',
+              ].join(' ')}
+            >
+              <span>Today&apos;s Prep</span>
+              {needCount > 0 && (
+                <span
+                  className={[
+                    'rounded-full px-2 py-0.5 text-[10px] font-black',
+                    activeTab === 'today'
+                      ? 'bg-zinc-950 text-amber-400'
+                      : 'bg-zinc-800 text-amber-300',
+                  ].join(' ')}
+                >
+                  {needCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('build')}
+              className={[
+                'flex items-center justify-center gap-2 rounded-lg py-2.5 px-3 text-xs font-extrabold uppercase tracking-wider transition cursor-pointer',
+                activeTab === 'build'
+                  ? 'bg-red-700 text-stone-100 shadow'
+                  : 'text-stone-400 hover:text-stone-200 hover:bg-zinc-900',
+              ].join(' ')}
+            >
+              <span>Build Prep Sheet</span>
+              {selectedMap.size > 0 && (
+                <span
+                  className={[
+                    'rounded-full px-2 py-0.5 text-[10px] font-black',
+                    activeTab === 'build'
+                      ? 'bg-stone-100 text-red-800'
+                      : 'bg-zinc-800 text-red-300',
+                  ].join(' ')}
+                >
+                  {selectedMap.size}
+                </span>
+              )}
+            </button>
+          </div>
         </header>
 
-        {/* BUILDER BAR (ONLY IN BUILD MODE) */}
-        {mode === 'build' && (
+        {/* BUILDER BAR (ONLY IN BUILD TAB) */}
+        {activeTab === 'build' && (
           <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm space-y-3">
             <div className="flex items-center justify-between">
               <div>
@@ -392,16 +449,16 @@ export default function PrepList({ mode = 'today', onPublished }) {
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
-                {mode === 'build' ? 'Select Items to Prep' : activeSheet?.label || 'Active Queue'}
+                {activeTab === 'build' ? 'Select Items to Prep' : activeSheet?.label || 'Active Queue'}
               </p>
               <h2 className="text-base font-bold text-zinc-900">
-                {mode === 'build'
+                {activeTab === 'build'
                   ? `${masterItems.length} active prep items available`
                   : `${doneCount} done · ${skippedCount} skipped · ${queueItems.length} total`}
               </h2>
             </div>
 
-            {mode === 'today' && (
+            {activeTab === 'today' && (
               <p className="text-[11px] font-semibold text-stone-500">
                 Tap row: Need → Done → Skipped
               </p>
@@ -438,9 +495,9 @@ export default function PrepList({ mode = 'today', onPublished }) {
             </div>
           ) : visibleItems.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50 p-6 text-center text-sm font-semibold text-zinc-500">
-              {mode === 'build'
+              {activeTab === 'build'
                 ? 'No active prep items found in this filter.'
-                : "No active prep sheet right now. Open Build Prep Sheet to publish one."}
+                : 'No active prep sheet right now. Switch to Build Prep Sheet to publish one.'}
             </div>
           ) : (
             <div className="space-y-5">
@@ -457,7 +514,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
 
                   <div className="space-y-2.5">
                     {section.items.map((item) => {
-                      if (mode === 'build') {
+                      if (activeTab === 'build') {
                         const isSelected = selectedMap.has(item.id)
                         const batchQty = selectedMap.get(item.id) || 1
 
@@ -596,7 +653,7 @@ export default function PrepList({ mode = 'today', onPublished }) {
             </div>
           )}
 
-          {mode === 'today' && allResolved && activeSheet && (
+          {activeTab === 'today' && allResolved && activeSheet && (
             <div className="pt-3 border-t border-stone-200 space-y-2">
               <p className="text-xs font-semibold text-emerald-800">
                 Every item on {activeSheet.label} is marked Done or Skipped.
