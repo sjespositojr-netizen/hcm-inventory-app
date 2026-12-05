@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from './supabaseClient'
+import RecipeDrawer from './RecipeDrawer'
 
 const FOOD_CATEGORIES = new Set([
   'food',
@@ -66,6 +67,17 @@ function getStatusBadge(status) {
   return { text: 'Need', className: 'border-zinc-700 bg-zinc-800 text-stone-200' }
 }
 
+function clearRecipeCheckStorageForItems(items = []) {
+  try {
+    items.forEach((item) => {
+      const mult = Number(item.target_qty) || 1
+      window.localStorage.removeItem(`hcm_recipe_checks_${item.id}_${mult}`)
+    })
+  } catch (err) {
+    console.warn('Could not clear saved recipe check-offs:', err)
+  }
+}
+
 export default function PrepList({ initialTab = 'today' }) {
   const [activeTab, setActiveTab] = useState(initialTab === 'build' ? 'build' : 'today')
   const [masterItems, setMasterItems] = useState([])
@@ -77,6 +89,9 @@ export default function PrepList({ initialTab = 'today' }) {
   const [queueItems, setQueueItems] = useState([])
   const [updatingId, setUpdatingId] = useState(null)
   const [archivingSheet, setArchivingSheet] = useState(false)
+
+  const [recipeInventoryIds, setRecipeInventoryIds] = useState(() => new Set())
+  const [drawerTarget, setDrawerTarget] = useState(null)
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -149,11 +164,47 @@ export default function PrepList({ initialTab = 'today' }) {
     setQueueItems(sortedLines)
   }
 
+  const fetchRecipeLookupIds = async () => {
+    const ids = new Set()
+
+    const { data: recRows, error: recErr } = await supabase
+      .from('recipes')
+      .select('output_inventory_id')
+      .not('output_inventory_id', 'is', null)
+
+    if (recErr) {
+      throw new Error(recErr.message || 'Could not load recipe output links.')
+    }
+
+    ;(recRows || []).forEach((r) => {
+      if (r.output_inventory_id) ids.add(Number(r.output_inventory_id))
+    })
+
+    const { data: itemRows, error: itemErr } = await supabase
+      .from('recipe_items')
+      .select('inventory_id')
+      .not('inventory_id', 'is', null)
+
+    if (itemErr) {
+      throw new Error(itemErr.message || 'Could not load recipe ingredient links.')
+    }
+
+    ;(itemRows || []).forEach((r) => {
+      if (r.inventory_id) ids.add(Number(r.inventory_id))
+    })
+
+    setRecipeInventoryIds(ids)
+  }
+
   const loadData = async () => {
     setLoading(true)
     setLoadError('')
     try {
-      await Promise.all([fetchMasterPrepItems(), fetchTodaySheet()])
+      await Promise.all([
+        fetchMasterPrepItems(),
+        fetchTodaySheet(),
+        fetchRecipeLookupIds(),
+      ])
     } catch (err) {
       console.error('PrepList load error:', err)
       setLoadError(err.message || 'Failed to sync prep data.')
@@ -249,6 +300,15 @@ export default function PrepList({ initialTab = 'today' }) {
       prev.map((item) => (item.id === row.id ? { ...item, status: nextStatus } : item))
     )
 
+    if (nextStatus === 'done') {
+      try {
+        const mult = Number(row.target_qty) || 1
+        window.localStorage.removeItem(`hcm_recipe_checks_${row.id}_${mult}`)
+      } catch (err) {
+        console.warn('Could not clear recipe check-offs on done:', err)
+      }
+    }
+
     const { error } = await supabase
       .from('prep_sheet_items')
       .update({ status: nextStatus, updated_at: new Date().toISOString() })
@@ -256,6 +316,29 @@ export default function PrepList({ initialTab = 'today' }) {
 
     if (error) {
       console.error('Status update error:', error)
+      await fetchTodaySheet()
+    }
+
+    setUpdatingId(null)
+  }
+
+  const handleMarkPrepItemDone = async (targetPrepItemId) => {
+    if (!targetPrepItemId) return
+    setUpdatingId(targetPrepItemId)
+
+    setQueueItems((prev) =>
+      prev.map((item) =>
+        item.id === targetPrepItemId ? { ...item, status: 'done' } : item
+      )
+    )
+
+    const { error } = await supabase
+      .from('prep_sheet_items')
+      .update({ status: 'done', updated_at: new Date().toISOString() })
+      .eq('id', targetPrepItemId)
+
+    if (error) {
+      console.error('Finish recipe prep status error:', error)
       await fetchTodaySheet()
     }
 
@@ -288,6 +371,8 @@ export default function PrepList({ initialTab = 'today' }) {
       return
     }
 
+    clearRecipeCheckStorageForItems(queueItems)
+    setDrawerTarget(null)
     setActiveSheet(null)
     setQueueItems([])
   }
@@ -331,6 +416,10 @@ export default function PrepList({ initialTab = 'today' }) {
   const doneCount = queueItems.filter((item) => item.status === 'done').length
   const skippedCount = queueItems.filter((item) => item.status === 'skipped').length
   const needCount = queueItems.filter((item) => (item.status || 'need') === 'need').length
+
+  const liveDrawerItem = drawerTarget?.prepItemId
+    ? queueItems.find((q) => q.id === drawerTarget.prepItemId)
+    : null
 
   return (
     <div className="w-full min-h-screen bg-stone-100 p-3 sm:p-6 text-stone-800">
@@ -584,6 +673,8 @@ export default function PrepList({ initialTab = 'today' }) {
                       const badge = getStatusBadge(status)
                       const isDone = status === 'done'
                       const isSkipped = status === 'skipped'
+                      const hasRecipe =
+                        item.inventory_id && recipeInventoryIds.has(Number(item.inventory_id))
 
                       return (
                         <button
@@ -636,14 +727,35 @@ export default function PrepList({ initialTab = 'today' }) {
                             </h4>
                           </div>
 
-                          <span
-                            className={[
-                              'shrink-0 rounded-xl border px-3 py-1.5 text-xs font-black uppercase tracking-wider',
-                              badge.className,
-                            ].join(' ')}
-                          >
-                            {badge.text}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {hasRecipe && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setDrawerTarget({
+                                    prepItemId: item.id,
+                                    prepItemStatus: status,
+                                    inventoryId: Number(item.inventory_id),
+                                    itemName: item.name,
+                                    batchMultiplier: item.target_qty || 1,
+                                  })
+                                }}
+                                className="rounded-xl border border-amber-400/50 bg-amber-500/20 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/30 cursor-pointer"
+                              >
+                                Recipe
+                              </button>
+                            )}
+
+                            <span
+                              className={[
+                                'rounded-xl border px-3 py-1.5 text-xs font-black uppercase tracking-wider',
+                                badge.className,
+                              ].join(' ')}
+                            >
+                              {badge.text}
+                            </span>
+                          </div>
                         </button>
                       )
                     })}
@@ -670,6 +782,17 @@ export default function PrepList({ initialTab = 'today' }) {
           )}
         </section>
       </div>
+
+      <RecipeDrawer
+        isOpen={Boolean(drawerTarget)}
+        onClose={() => setDrawerTarget(null)}
+        inventoryId={drawerTarget?.inventoryId}
+        itemName={drawerTarget?.itemName}
+        batchMultiplier={drawerTarget?.batchMultiplier || 1}
+        prepItemId={drawerTarget?.prepItemId}
+        prepItemStatus={liveDrawerItem?.status || drawerTarget?.prepItemStatus || 'need'}
+        onCompletePrep={handleMarkPrepItemDone}
+      />
     </div>
   )
 }

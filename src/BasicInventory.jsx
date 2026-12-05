@@ -787,12 +787,6 @@ export default function BasicInventory() {
                             </p>
                           )}
                         </div>
-return (
-  <div className="...">
-    {/* existing order list UI */}
-    <DepotPassButton />
-  </div>
-)
                         {/* FIXED 2-LANE COUNTER CONTROLS (Left = Case, Right = Piece) */}
                         <div className="grid grid-cols-2 gap-3 w-full sm:w-auto shrink-0 pt-2 sm:pt-0 border-t border-zinc-800 sm:border-t-0">
                           {/* LEFT LANE: CASE */}
