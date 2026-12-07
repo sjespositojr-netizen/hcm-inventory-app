@@ -6,7 +6,7 @@ const categoryOptions = ['Priority', 'Food', 'Beverage', 'Paper/Disposable', 'Cl
 
 const PREFERRED_FOOD_SUBFILTERS = ['All Food', 'Frozen', 'Produce', 'Dairy', 'Protein', 'Dry/Pantry']
 
-const ORDER_ITEM_STATUSES = ['need', 'done', 'skipped']
+const ORDER_ITEM_STATUSES = ['need', 'done', 'skipped', 'out_of_stock']
 
 const FOOD_SUBCATEGORIES = new Set([
   'food',
@@ -46,6 +46,14 @@ function getStatusBadge(status) {
       pillClass: 'bg-amber-500/20 text-amber-300 border border-amber-400/40',
       rowClass: 'opacity-75 border-l-amber-400',
       textClass: 'text-amber-200',
+    }
+  }
+  if (status === 'out_of_stock') {
+    return {
+      label: 'Out of Stock',
+      pillClass: 'bg-rose-500/20 text-rose-300 border border-rose-500/40',
+      rowClass: 'opacity-85 border-l-rose-500',
+      textClass: 'text-rose-200',
     }
   }
   return {
@@ -143,7 +151,7 @@ function formatPrice(value) {
   return `$${num.toFixed(2)}`
 }
 
-export default function BasicInventory() {
+export default function BasicInventory({ initialView = 'order' }) {
   const [orderItems, setOrderItems] = useState([])
   const [loadingInventory, setLoadingInventory] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -153,7 +161,10 @@ export default function BasicInventory() {
   const [savingOrder, setSavingOrder] = useState(false)
   const [archivingOrderId, setArchivingOrderId] = useState(null)
   const [addedBy, setAddedBy] = useState('')
-  const [view, setView] = useState('order')
+  const [view, setView] = useState(initialView)
+  useEffect(() => {
+    setView(initialView)
+  }, [initialView])
   const [filter, setFilter] = useState('All')
   const [subFilter, setSubFilter] = useState('All Food')
   const [formState, setFormState] = useState({
@@ -517,10 +528,9 @@ export default function BasicInventory() {
   const handleArchiveOrder = async (order) => {
     const allResolved =
       order.items.length > 0 &&
-      order.items.every((item) => item.status === 'done' || item.status === 'skipped')
-
+      order.items.every((item) => item.status === 'done' || item.status === 'skipped' || item.status === 'out_of_stock')
     if (!allResolved) {
-      alert('Mark every item as Grabbed or Skipped before archiving this order.')
+      alert('Mark every item as Grabbed, Skipped, or Out of Stock before archiving this order.')
       return
     }
 
@@ -938,10 +948,12 @@ export default function BasicInventory() {
                     const needCount = openOrder.items.filter((i) => i.status === 'need').length
                     const doneCount = openOrder.items.filter((i) => i.status === 'done').length
                     const skippedCount = openOrder.items.filter((i) => i.status === 'skipped').length
+                    const oosCount = openOrder.items.filter((i) => i.status === 'out_of_stock').length
                     const allResolved =
                       openOrder.items.length > 0 &&
-                      openOrder.items.every((i) => i.status === 'done' || i.status === 'skipped')
-
+                      openOrder.items.every((item) =>
+                        ['done', 'skipped', 'out_of_stock'].includes(item.status)
+                      )
                     return (
                       <div className="rounded-2xl bg-zinc-900 p-4 text-stone-100 shadow-md border-l-4 border-amber-400 space-y-2.5">
                         <button
@@ -957,7 +969,7 @@ export default function BasicInventory() {
                               <h3 className="text-base font-bold text-stone-100">{openOrder.label}</h3>
                             </div>
                             <p className="mt-1 text-xs text-stone-400">
-                              Started {formatTimestamp(openOrder.timestamp)} · {needCount} need · {doneCount} grabbed · {skippedCount} skipped
+                              Started {formatTimestamp(openOrder.timestamp)} · {needCount} need · {doneCount} grabbed · {skippedCount} skipped · {oosCount} out
                             </p>
                           </div>
                           <span className="text-xs font-bold text-amber-400 shrink-0">
@@ -968,7 +980,7 @@ export default function BasicInventory() {
                         {isExpanded && (
                           <div className="pt-2.5 border-t border-zinc-800 space-y-2.5">
                             <p className="text-[11px] text-stone-400">
-                              Tap any item to cycle: Need → Grabbed → Skipped
+                              Tap any item to cycle: Need → Grabbed → Skipped → Out of Stock
                             </p>
                             <ul className="space-y-1.5 text-xs">
                               {openOrder.items.map((item) => {

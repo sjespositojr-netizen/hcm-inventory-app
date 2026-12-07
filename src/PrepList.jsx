@@ -234,7 +234,7 @@ export default function PrepList({ initialTab = 'today' }) {
     setSelectedMap((prev) => {
       const next = new Map(prev)
       const current = next.get(itemId) || 1
-      const updated = Math.max(1, current + delta)
+      const updated = Math.max(0.5, current + delta)
       next.set(itemId, updated)
       return next
     })
@@ -347,7 +347,7 @@ export default function PrepList({ initialTab = 'today' }) {
 
   const allResolved =
     queueItems.length > 0 &&
-    queueItems.every((item) => item.status === 'done' || item.status === 'skipped')
+    queueItems.every((item) => item.status === 'done' || item.status === 'skipped' || item.status === 'out_of_stock')
 
   const handleArchivePrepSheet = async () => {
     if (!activeSheet || !allResolved) return

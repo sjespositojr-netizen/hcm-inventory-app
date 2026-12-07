@@ -172,7 +172,9 @@ export default function App() {
         ? 'CSV Receipt Uploader'
         : isPrepView
           ? 'Prep Station'
-          : 'Order List'
+          : effectiveView === 'order-today'
+            ? "Today's Order"
+            : 'Order List'
 
   return (
     <div className="w-full min-h-screen bg-stone-100 text-stone-800">
@@ -206,7 +208,7 @@ export default function App() {
       ) : isPrepView ? (
         <PrepList initialTab={effectiveView === 'prep-build' ? 'build' : 'today'} />
       ) : (
-        <BasicInventory />
+        <BasicInventory initialView={effectiveView === 'order-today' ? 'history' : 'order'} />
       )}
 
       {pinModal}
