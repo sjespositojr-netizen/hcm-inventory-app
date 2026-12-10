@@ -5,6 +5,7 @@ import ReviewQueue from './ReviewQueue'
 import PrepList from './PrepList'
 import ReceiptUploader from './ReceiptUploader'
 import { supabase } from './supabaseClient'
+import EmployeeHub from './EmployeeHub'
 
 const ROLE_STORAGE_KEY = 'hcm_station_role'
 const OWNER_PIN = '9234'
@@ -91,6 +92,11 @@ export default function App() {
     setActiveView(nextView)
   }
 
+  const handleReturnToHub = () => {
+    refreshReviewCount()
+    setActiveView('hub')
+  }
+
   const pinModal = pinModalOpen ? (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/75 p-4">
       <form
@@ -163,6 +169,16 @@ export default function App() {
   }
 
   const effectiveView = canAccessView(activeView) ? activeView : 'inventory'
+
+  if (effectiveView === 'employee-hub') {
+    return (
+      <>
+        <EmployeeHub onBack={handleReturnToHub} />
+        {pinModal}
+      </>
+    )
+  }
+
   const isPrepView = effectiveView === 'prep-build' || effectiveView === 'prep-today'
 
   const viewTitle =
@@ -182,10 +198,7 @@ export default function App() {
         <div className="w-full max-w-3xl mx-auto flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => {
-              refreshReviewCount()
-              setActiveView('hub')
-            }}
+            onClick={handleReturnToHub}
             className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-bold text-stone-200 transition hover:bg-zinc-700 cursor-pointer"
           >
             ← Back to Hub

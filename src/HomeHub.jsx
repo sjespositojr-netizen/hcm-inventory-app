@@ -50,6 +50,18 @@ const HUB_MODULES = [
     planned: false,
   },
   {
+    id: 'employee-hub',
+    view: 'employee-hub',
+    title: 'Employee & Labor Hub',
+    description: 'Official HCM Employee Handbook PDF and NY State / Federal labor notices.',
+    badge: 'Handbook',
+    badgeTone: 'red',
+    accent: 'border-red-700',
+    linkTone: 'text-red-400',
+    roles: ['floor', 'owner'],
+    planned: false,
+  },
+  {
     id: 'receipts',
     view: 'receipts',
     title: 'CSV Receipt Uploader',
